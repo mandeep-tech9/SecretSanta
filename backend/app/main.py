@@ -8,11 +8,13 @@ from fastapi import FastAPI, Depends, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from sqlalchemy import select, func
+from sqlalchemy.exc import IntegrityError
+from pydantic import ValidationError
 from .config import settings
 from . import database
 from .database import Base, get_db
 from .models import Employee, Registration, Assignment, EventSetting, LookupCode, AuditLog
-from .schemas import RegisterIn, EmployeeIn, DeadlineIn, OtpRequest, OtpVerify
+from .schemas import RegisterIn, EmployeeIn, EmployeeBulkIn, DeadlineIn, OtpRequest, OtpVerify
 from .security import require_admin, send_email, new_otp
 _rate_limit_buckets = {}
 _database_lock = asyncio.Lock()
@@ -213,6 +215,57 @@ async def add_employee(request: Request, payload: EmployeeIn, _: str = Depends(r
     emp = Employee(employee_code=code, name=payload.name.strip(), email=email, department=payload.department, active=payload.active)
     db.add(emp); db.commit(); db.refresh(emp)
     return {"id": emp.id, "employee_code": emp.employee_code, "name": emp.name, "email": emp.email, "department": emp.department, "active": emp.active}
+
+@app.post("/api/admin/employees/bulk")
+@_rate_limit(settings.rate_limit_admin)
+@_serialize_database
+async def add_employees_bulk(request: Request, payload: EmployeeBulkIn, _: str = Depends(require_admin), db: Session = Depends(get_db)):
+    existing = db.execute(select(Employee.employee_code, Employee.email)).all()
+    existing_codes = {code.strip().upper() for code, _ in existing}
+    existing_emails = {email.strip().lower() for _, email in existing}
+    created = 0
+    skipped = 0
+    errors = []
+
+    for row_number, values in enumerate(payload.employees, start=1):
+        try:
+            employee = EmployeeIn.model_validate(values)
+        except ValidationError as exc:
+            skipped += 1
+            details = [f"{'.'.join(str(part) for part in item['loc'])}: {item['msg']}" for item in exc.errors()]
+            errors.append({"row": row_number, "reason": "; ".join(details)})
+            continue
+
+        code = employee.employee_code.strip().upper()
+        email = str(employee.email).strip().lower()
+        if code in existing_codes or email in existing_emails:
+            skipped += 1
+            errors.append({"row": row_number, "reason": "Employee ID or email already exists (in the directory or this file)."})
+            continue
+
+        record = Employee(
+            employee_code=code,
+            name=employee.name.strip(),
+            email=email,
+            department=employee.department.strip(),
+            active=employee.active,
+        )
+        try:
+            with db.begin_nested():
+                db.add(record)
+                db.flush()
+        except IntegrityError:
+            skipped += 1
+            errors.append({"row": row_number, "reason": "Employee ID or email already exists."})
+            continue
+
+        existing_codes.add(code)
+        existing_emails.add(email)
+        created += 1
+
+    if created:
+        db.commit()
+    return {"created": created, "skipped": skipped, "errors": errors}
 
 @app.patch("/api/admin/settings/deadline")
 @_rate_limit(settings.rate_limit_admin)
