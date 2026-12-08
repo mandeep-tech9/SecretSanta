@@ -4,14 +4,20 @@ import { Gift, Sparkles, ShieldCheck, Users, CalendarDays, ArrowRight, CheckCirc
 const API = import.meta.env.VITE_API_URL ?? '';
 const moneyDate = (v) => v ? new Date(v).toLocaleString('en-IN',{day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}) : 'Not configured';
 async function request(path, options={}) {
- const res = await fetch(`${API}${path}`, {headers:{'Content-Type':'application/json',...(options.headers||{})},...options});
+ const res = await fetch(`${API}${path}`, {...options,headers:{'Content-Type':'application/json',...(options.headers||{})}});
  const contentType = res.headers.get('content-type') || '';
  let data = null;
  if (contentType.includes('application/json')) {
   try { data = await res.json(); } catch {}
  }
  if (!res.ok) {
-  throw new Error(data?.detail || `The server returned HTTP ${res.status}.`);
+  const detail=data?.detail;
+  const message=typeof detail==='string'?detail:Array.isArray(detail)?detail.map(item=>{
+   if(typeof item==='string')return item;
+   if(item&&typeof item==='object'&&item.msg)return `${Array.isArray(item.loc)?item.loc.join('.'):''}${Array.isArray(item.loc)?': ':''}${item.msg}`;
+   return item&&typeof item==='object'?JSON.stringify(item):String(item);
+  }).join('; '):detail&&typeof detail==='object'?(detail.message||JSON.stringify(detail)):'';
+  throw new Error(message || `The server returned HTTP ${res.status}.`);
  }
  if (data === null) {
   throw new Error(`Unexpected API response (HTTP ${res.status}, ${contentType || 'unknown content type'}).`);
