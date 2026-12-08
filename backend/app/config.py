@@ -2,7 +2,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     app_name: str = "Tech9labs Secret Santa 2026"
-    database_url: str = "postgresql://secret_santa:secret-santa-local@localhost:5432/secret_santa"
+    database_url: str = "postgresql+pg8000://secret_santa:secret-santa-local@localhost:5432/secret_santa"
     admin_email: str = "hr@tech9labs.com"
     admin_password: str = "CHANGE-THIS-STRONG-PASSWORD"
     company_domain: str = "tech9labs.com"

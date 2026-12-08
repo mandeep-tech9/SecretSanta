@@ -10,7 +10,8 @@ from pathlib import Path
 
 from sqlalchemy import create_engine, func, inspect, select, text
 
-from app.models import Base  # noqa: F401 - register all model tables on Base.metadata
+from app.database import Base
+from app import models  # noqa: F401 - register all model tables on Base.metadata
 
 
 def main() -> int:

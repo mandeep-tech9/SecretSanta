@@ -5,7 +5,8 @@ requires-python = ">=3.13"
 dependencies = [
     "fastapi==0.115.12",
     "uvicorn==0.34.2",
-    "asyncpg==0.30.0",
+    "sqlalchemy==2.0.40",
+    "pg8000==1.31.2",
     "pydantic-settings==2.9.1",
     "python-multipart==0.0.20",
     "email-validator==2.2.0",
@@ -20,4 +21,3 @@ include = ["app*"]
 
 [dependency-groups]
 dev = ["workers-py", "workers-runtime-sdk"]
-migration = ["sqlalchemy==2.0.40", "pg8000==1.31.2"]

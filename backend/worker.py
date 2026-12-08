@@ -1,11 +1,14 @@
 import asyncio
-import traceback
+from datetime import datetime, timezone
 
-from workers import Response, WorkerEntrypoint, asgi
+from sqlalchemy import select
+from sqlalchemy.engine import URL
+from workers import WorkerEntrypoint, asgi
 
 from app import database
 from app.config import settings
-from app.main import app, deadline_job
+from app.main import app, deadline_job, _database_lock
+from app.models import EventSetting
 
 _initialize_lock = asyncio.Lock()
 _initialized = False
@@ -17,7 +20,17 @@ def _get(env, name, default=""):
 
 
 def _configure(env):
-    database.configure_hyperdrive(env.HYPERDRIVE)
+    hd = env.HYPERDRIVE
+    database_url = URL.create(
+        "postgresql+pg8000",
+        username=hd.user,
+        password=hd.password,
+        host=hd.host,
+        port=int(hd.port),
+        database=hd.database,
+    ).render_as_string(hide_password=False)
+    database.configure_database(database_url, worker=True)
+    settings.database_url = database_url
     settings.app_name = _get(env, "APP_NAME", settings.app_name)
     settings.admin_email = _get(env, "ADMIN_EMAIL", settings.admin_email)
     settings.admin_password = _get(env, "ADMIN_PASSWORD")
@@ -42,32 +55,23 @@ async def _initialize(env):
         if _initialized:
             return
         _configure(env)
-        connection = await database.connect()
+        database.Base.metadata.create_all(bind=database.engine)
+        db = database.SessionLocal()
         try:
-            await database.initialize_schema(connection)
-            await connection.execute(
-                """INSERT INTO event_settings(key, value) VALUES($1, $2)
-                   ON CONFLICT(key) DO NOTHING""",
-                "registration_deadline",
-                settings.registration_deadline,
-            )
+            if not db.scalar(select(EventSetting).where(EventSetting.key == "registration_deadline")):
+                db.add(EventSetting(key="registration_deadline", value=settings.registration_deadline))
+                db.commit()
         finally:
-            await connection.close()
+            db.close()
         _initialized = True
 
 
 class Default(WorkerEntrypoint):
     async def fetch(self, request):
-        try:
-            await _initialize(self.env)
-            return await asgi.fetch(app, request.js_object, self.env)
-        except Exception:
-            print(f"Worker request setup failed: {traceback.format_exc()}")
-            return Response.json({"detail": "The service is temporarily unavailable. Please retry."}, status=503)
+        await _initialize(self.env)
+        return await asgi.fetch(app, request.js_object, self.env)
 
     async def scheduled(self, controller, env, ctx):
-        try:
-            await _initialize(env if env is not None else self.env)
-            await deadline_job()
-        except Exception:
-            print(f"Scheduled allocation check failed: {traceback.format_exc()}")
+        await _initialize(env if env is not None else self.env)
+        async with _database_lock:
+            deadline_job()
