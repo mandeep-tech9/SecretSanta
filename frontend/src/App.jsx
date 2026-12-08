@@ -68,7 +68,7 @@ function App(){
  const title=({dashboard:'HR Dashboard',employees:'Employee Directory',registrations:'Registrations',settings:'Event Settings'})[page];
  return <div className="min-h-screen bg-mist text-slate-800">
   <header className="sticky top-0 z-30 border-b border-white/10 bg-forest text-white"><div className="mx-auto flex max-w-7xl items-center justify-between px-5 py-3 lg:px-8">
-   <button onClick={()=>go('home')} className="flex items-center gap-3 text-left"><span className="grid h-10 w-10 place-items-center rounded-xl bg-white text-pine"><Gift size={22}/></span><span><span className="block text-sm font-extrabold tracking-[.18em]">TECH9LABS</span><span className="block text-[10px] tracking-[.22em] text-emerald-100/70">PEOPLE & CULTURE</span></span></button>
+   <button onClick={()=>go('home')} className="flex items-center text-left"><img src="/tech9labs-logo.png" alt="Tech9Labs" className="h-10 w-[200px] rounded-lg bg-white px-2 py-1 object-contain"/></button>
    <nav className="hidden items-center gap-1 md:flex">{nav.map(([id,label,Icon])=><button key={id} onClick={()=>go(id)} className={`nav-link ${page===id?'nav-active':''}`}><Icon size={16}/>{label}</button>)}</nav>
    <div className="hidden items-center gap-2 md:flex"><span className="rounded-full border border-white/20 px-3 py-1 text-xs text-emerald-100">2026 EDITION</span><button onClick={()=>go('admin-login')} className="rounded-lg border border-white/20 px-3 py-2 text-xs font-semibold hover:bg-white/10">HR Admin</button></div>
    <button className="md:hidden" onClick={()=>setMobileOpen(!mobileOpen)}>{mobileOpen?<X/>:<Menu/>}</button>
