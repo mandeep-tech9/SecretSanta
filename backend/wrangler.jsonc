@@ -1,0 +1,28 @@
+{
+  "name": "secretsanta-tech9",
+  "main": "worker.py",
+  "compatibility_date": "2026-12-08",
+  "compatibility_flags": ["python_workers"],
+  "hyperdrive": [
+    {
+      "binding": "HYPERDRIVE",
+      "id": "0ed8bd2dbc874d2bb1d27163c7f0ab5e"
+    }
+  ],
+  "triggers": {"crons": ["* * * * *"]},
+  "vars": {
+    "APP_NAME": "Tech9labs Secret Santa 2026",
+    "ADMIN_EMAIL": "hr@tech9labs.com",
+    "COMPANY_DOMAIN": "tech9labs.com",
+    "EVENT_NAME": "Tech9labs Secret Santa 2026",
+    "REGISTRATION_DEADLINE": "2026-12-18T18:00:00+05:30",
+    "FRONTEND_ORIGIN": "https://tech9labs-secret-santa.pages.dev",
+    "SMTP_HOST": "smtp.office365.com",
+    "SMTP_PORT": "587",
+    "SMTP_FROM": "hr@tech9labs.com",
+    "SMTP_USE_SSL": "false",
+    "SMTP_STARTTLS": "true",
+    "RATE_LIMIT_ADMIN": "30/minute",
+    "RATE_LIMIT_OTP": "5/minute"
+  }
+}

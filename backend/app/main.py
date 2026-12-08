@@ -1,13 +1,12 @@
 from datetime import datetime, timedelta, timezone
 from random import SystemRandom
-from contextlib import asynccontextmanager
 from fastapi import FastAPI, Depends, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from sqlalchemy import select, func
-from apscheduler.schedulers.background import BackgroundScheduler
 from .config import settings
-from .database import Base, engine, SessionLocal, get_db
+from . import database
+from .database import Base, get_db
 from .models import Employee, Registration, Assignment, EventSetting, LookupCode, AuditLog
 from .schemas import RegisterIn, EmployeeIn, DeadlineIn, OtpRequest, OtpVerify
 from .security import require_admin, send_email, new_otp
@@ -15,8 +14,7 @@ from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 
-scheduler = BackgroundScheduler(timezone="UTC")
-limiter = Limiter(key_func=get_remote_address, storage_uri=settings.rate_limit_storage_uri)
+limiter = Limiter(key_func=get_remote_address, storage_uri="memory://")
 
 def get_deadline(db):
     row = db.scalar(select(EventSetting).where(EventSetting.key == "registration_deadline"))
@@ -49,30 +47,17 @@ def allocate(db):
     return {"status": "allocated", "count": len(people)}
 
 def deadline_job():
-    db = SessionLocal()
+    db = database.SessionLocal()
     try:
         if datetime.now(timezone.utc) >= get_deadline(db) and not is_allocated(db):
             try: allocate(db)
             except Exception as exc: print(f"Automatic allocation needs HR attention: {exc}")
     finally: db.close()
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    Base.metadata.create_all(bind=engine)
-    db = SessionLocal()
-    try:
-        if not db.scalar(select(EventSetting).where(EventSetting.key == "registration_deadline")):
-            db.add(EventSetting(key="registration_deadline", value=settings.registration_deadline)); db.commit()
-    finally: db.close()
-    scheduler.add_job(deadline_job, "interval", minutes=1, id="secret-santa-deadline", replace_existing=True)
-    scheduler.start()
-    yield
-    scheduler.shutdown(wait=False)
-
-app = FastAPI(title=settings.app_name, version="1.0.0", lifespan=lifespan)
+app = FastAPI(title=settings.app_name, version="1.0.0")
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
-app.add_middleware(CORSMiddleware, allow_origins=[settings.frontend_origin], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(CORSMiddleware, allow_origins=[settings.frontend_origin, "https://tech9labs-secret-santa.pages.dev"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 
 @app.middleware("http")
 async def audit_sensitive_requests(request: Request, call_next):
@@ -86,7 +71,7 @@ async def audit_sensitive_requests(request: Request, call_next):
             import base64
             try: actor = base64.b64decode(authorization.split(" ", 1)[1]).decode().split(":", 1)[0][:254]
             except Exception: pass
-        db = SessionLocal()
+        db = database.SessionLocal()
         try:
             db.add(AuditLog(category=category, method=request.method, path=path[:200], status_code=response.status_code, actor=actor, client_ip=get_remote_address(request)))
             db.commit()

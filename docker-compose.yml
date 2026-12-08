@@ -1,6 +1,7 @@
 services:
   db:
     image: postgres:17-alpine
+    ports: ["127.0.0.1:5432:5432"]
     environment:
       POSTGRES_DB: secret_santa
       POSTGRES_USER: secret_santa
@@ -18,29 +19,16 @@ services:
     env_file: backend/.env
     environment:
       DATABASE_URL: postgresql+psycopg://secret_santa:${POSTGRES_PASSWORD:-secret-santa-local}@db:5432/secret_santa
-      RATE_LIMIT_STORAGE_URI: redis://redis:6379/0
     expose: ["8000"]
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*"]
     depends_on:
       db:
-        condition: service_healthy
-      redis:
         condition: service_healthy
     restart: unless-stopped
   web:
     build: ./frontend
     expose: ["80"]
     depends_on: [api]
-    restart: unless-stopped
-  redis:
-    image: redis:7-alpine
-    command: ["redis-server", "--appendonly", "yes"]
-    volumes: ["redis_data:/data"]
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
     restart: unless-stopped
   proxy:
     image: caddy:2-alpine
@@ -56,6 +44,5 @@ services:
 
 volumes:
   postgres_data:
-  redis_data:
   caddy_data:
   caddy_config:
