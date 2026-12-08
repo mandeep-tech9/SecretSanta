@@ -4,6 +4,7 @@ version = "1.0.0"
 requires-python = ">=3.13"
 dependencies = [
     "fastapi==0.115.12",
+    "uvicorn==0.34.2",
     "sqlalchemy==2.0.40",
     "pg8000==1.31.2",
     "slowapi==0.1.9",
@@ -11,6 +12,13 @@ dependencies = [
     "python-multipart==0.0.20",
     "email-validator==2.2.0",
 ]
+
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["app*"]
 
 [dependency-groups]
 dev = ["workers-py", "workers-runtime-sdk"]

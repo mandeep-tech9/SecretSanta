@@ -17,7 +17,7 @@ from app import models  # noqa: F401 - register all model tables on Base.metadat
 def main() -> int:
     source_path = Path(sys.argv[1] if len(sys.argv) > 1 else "secret_santa.db").resolve()
     target_url = os.environ.get("POSTGRES_DATABASE_URL", "")
-    if not target_url.startswith(("postgresql://", "postgresql+psycopg://")):
+    if not target_url.startswith(("postgresql://", "postgresql+pg8000://")):
         print("Set POSTGRES_DATABASE_URL to a PostgreSQL connection URL.", file=sys.stderr)
         return 2
     if not source_path.is_file():

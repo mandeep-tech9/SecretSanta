@@ -25,7 +25,7 @@ cd backend
 python -m venv .venv
 # Windows: .venv\\Scripts\\activate
 # macOS/Linux: source .venv/bin/activate
-pip install -r requirements.txt
+pip install -e .
 copy .env.example .env
 cd ..
 docker compose up -d db
