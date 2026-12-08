@@ -20,3 +20,12 @@ frontend/dist/
 
 # Local runtime data
 data/
+
+.env
+.env.local
+.env.production
+dist/
+build/
+.next/
+.DS_Store
+*.log
