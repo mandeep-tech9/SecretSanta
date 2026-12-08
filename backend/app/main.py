@@ -188,7 +188,7 @@ async def verify_code(request: Request, payload: OtpVerify, db: Session = Depend
     code_row.used = True; db.commit()
     assignment = db.scalar(select(Assignment).where(Assignment.giver_id == employee.id))
     recipient = db.get(Employee, assignment.recipient_id)
-    return {"recipient_name": recipient.name, "message": "Keep your assignment a secret!"}
+    return {"recipient_name": recipient.name, "recipient_address": recipient.home_address, "message": "Keep your assignment a secret!"}
 
 @app.get("/api/admin/overview")
 @_rate_limit(settings.rate_limit_admin)
@@ -212,7 +212,7 @@ async def list_employees(request: Request, _: str = Depends(require_admin), db: 
 async def add_employee(request: Request, payload: EmployeeIn, _: str = Depends(require_admin), db: Session = Depends(get_db)):
     code = payload.employee_code.strip().upper(); email = str(payload.email).lower()
     if db.scalar(select(Employee).where((Employee.employee_code == code) | (Employee.email == email))): raise HTTPException(409, "Employee ID or email already exists.")
-    emp = Employee(employee_code=code, name=payload.name.strip(), email=email, department=payload.department, active=payload.active)
+    emp = Employee(employee_code=code, name=payload.name.strip(), email=email, department=payload.department, home_address=payload.home_address.strip(), active=payload.active)
     db.add(emp); db.commit(); db.refresh(emp)
     return {"id": emp.id, "employee_code": emp.employee_code, "name": emp.name, "email": emp.email, "department": emp.department, "active": emp.active}
 
@@ -223,7 +223,11 @@ async def add_employees_bulk(request: Request, payload: EmployeeBulkIn, _: str =
     existing = db.execute(select(Employee.employee_code, Employee.email)).all()
     existing_codes = {code.strip().upper() for code, _ in existing}
     existing_emails = {email.strip().lower() for _, email in existing}
+    existing_employees = db.scalars(select(Employee)).all()
+    employees_by_code = {item.employee_code.strip().upper(): item for item in existing_employees}
+    employees_by_email = {item.email.strip().lower(): item for item in existing_employees}
     created = 0
+    updated = 0
     skipped = 0
     errors = []
 
@@ -239,8 +243,14 @@ async def add_employees_bulk(request: Request, payload: EmployeeBulkIn, _: str =
         code = employee.employee_code.strip().upper()
         email = str(employee.email).strip().lower()
         if code in existing_codes or email in existing_emails:
+            existing_by_code = employees_by_code.get(code)
+            existing_by_email = employees_by_email.get(email)
+            if existing_by_code is not None and existing_by_email is not None and existing_by_code.id == existing_by_email.id:
+                existing_by_code.home_address = employee.home_address.strip()
+                updated += 1
+                continue
             skipped += 1
-            errors.append({"row": row_number, "reason": "Employee ID or email already exists (in the directory or this file)."})
+            errors.append({"row": row_number, "reason": "Employee ID or email conflicts with a different directory record."})
             continue
 
         record = Employee(
@@ -248,6 +258,7 @@ async def add_employees_bulk(request: Request, payload: EmployeeBulkIn, _: str =
             name=employee.name.strip(),
             email=email,
             department=employee.department.strip(),
+            home_address=employee.home_address.strip(),
             active=employee.active,
         )
         try:
@@ -261,11 +272,13 @@ async def add_employees_bulk(request: Request, payload: EmployeeBulkIn, _: str =
 
         existing_codes.add(code)
         existing_emails.add(email)
+        employees_by_code[code] = record
+        employees_by_email[email] = record
         created += 1
 
-    if created:
+    if created or updated:
         db.commit()
-    return {"created": created, "skipped": skipped, "errors": errors}
+    return {"created": created, "updated": updated, "skipped": skipped, "errors": errors}
 
 @app.patch("/api/admin/settings/deadline")
 @_rate_limit(settings.rate_limit_admin)

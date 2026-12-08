@@ -1,7 +1,7 @@
 import asyncio
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.engine import URL
 from workers import WorkerEntrypoint, asgi
 
@@ -56,6 +56,8 @@ async def _initialize(env):
             return
         _configure(env)
         database.Base.metadata.create_all(bind=database.engine)
+        with database.engine.begin() as connection:
+            connection.execute(text("ALTER TABLE employees ADD COLUMN IF NOT EXISTS home_address VARCHAR(500) NOT NULL DEFAULT ''"))
         db = database.SessionLocal()
         try:
             if not db.scalar(select(EventSetting).where(EventSetting.key == "registration_deadline")):

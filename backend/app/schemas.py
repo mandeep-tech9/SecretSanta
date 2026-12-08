@@ -12,6 +12,7 @@ class EmployeeIn(BaseModel):
     name: str = Field(min_length=2, max_length=160)
     email: EmailStr
     department: str = Field(default="", max_length=120)
+    home_address: str = Field(min_length=5, max_length=500)
     active: bool = True
 
 class EmployeeBulkIn(BaseModel):
