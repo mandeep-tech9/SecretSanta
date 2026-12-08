@@ -1,5 +1,7 @@
 from datetime import datetime, timedelta, timezone
+from functools import wraps
 from random import SystemRandom
+from time import monotonic
 from fastapi import FastAPI, Depends, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
@@ -10,11 +12,47 @@ from .database import Base, get_db
 from .models import Employee, Registration, Assignment, EventSetting, LookupCode, AuditLog
 from .schemas import RegisterIn, EmployeeIn, DeadlineIn, OtpRequest, OtpVerify
 from .security import require_admin, send_email, new_otp
-from slowapi import Limiter, _rate_limit_exceeded_handler
-from slowapi.errors import RateLimitExceeded
-from slowapi.util import get_remote_address
+_rate_limit_buckets = {}
 
-limiter = Limiter(key_func=get_remote_address, storage_uri="memory://")
+def _remote_address(request):
+    # Cloudflare supplies this header at the edge; use ASGI client IP locally.
+    return request.headers.get("cf-connecting-ip") or (request.client.host if request.client else "unknown")
+
+def _rate_limit(rate):
+    count_text, period_text = rate.split("/", 1)
+    maximum = int(count_text)
+    unit = period_text.rstrip("s").lower()
+    period = {"second": 1, "minute": 60, "hour": 3600, "day": 86400}.get(unit)
+    if not period:
+        raise ValueError(f"Unsupported rate-limit period: {period_text}")
+
+    def decorate(endpoint):
+        @wraps(endpoint)
+        def wrapped(*args, **kwargs):
+            request = kwargs.get("request")
+            if request is None:
+                request = next((arg for arg in args if isinstance(arg, Request)), None)
+            if request is None:
+                raise RuntimeError("Rate-limited endpoint must accept a Request parameter")
+            now = monotonic()
+            bucket_start = int(now // period) * period
+            key = (endpoint.__name__, _remote_address(request))
+            previous = _rate_limit_buckets.get(key)
+            used = previous[1] if previous and previous[0] == bucket_start else 0
+            if used >= maximum:
+                retry_after = max(1, int(bucket_start + period - now))
+                raise HTTPException(429, "Rate limit exceeded.", headers={"Retry-After": str(retry_after)})
+            _rate_limit_buckets[key] = (bucket_start, used + 1)
+            if len(_rate_limit_buckets) > 10000:
+                expired_before = bucket_start - period
+                for bucket_key, (start, _) in list(_rate_limit_buckets.items()):
+                    if start < expired_before:
+                        _rate_limit_buckets.pop(bucket_key, None)
+                while len(_rate_limit_buckets) > 10000:
+                    _rate_limit_buckets.pop(next(iter(_rate_limit_buckets)))
+            return endpoint(*args, **kwargs)
+        return wrapped
+    return decorate
 
 def get_deadline(db):
     row = db.scalar(select(EventSetting).where(EventSetting.key == "registration_deadline"))
@@ -55,8 +93,6 @@ def deadline_job():
     finally: db.close()
 
 app = FastAPI(title=settings.app_name, version="1.0.0")
-app.state.limiter = limiter
-app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 app.add_middleware(CORSMiddleware, allow_origins=[settings.frontend_origin, "https://tech9labs-secret-santa.pages.dev"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 
 @app.middleware("http")
@@ -73,7 +109,7 @@ async def audit_sensitive_requests(request: Request, call_next):
             except Exception: pass
         db = database.SessionLocal()
         try:
-            db.add(AuditLog(category=category, method=request.method, path=path[:200], status_code=response.status_code, actor=actor, client_ip=get_remote_address(request)))
+            db.add(AuditLog(category=category, method=request.method, path=path[:200], status_code=response.status_code, actor=actor, client_ip=_remote_address(request)))
             db.commit()
         except Exception:
             db.rollback()
@@ -103,7 +139,7 @@ def register(payload: RegisterIn, db: Session = Depends(get_db)):
     return {"message": "Registration successful. Your assignment will be shared after registration closes."}
 
 @app.post("/api/lookup/request-code")
-@limiter.limit(settings.rate_limit_otp)
+@_rate_limit(settings.rate_limit_otp)
 def request_code(request: Request, payload: OtpRequest, db: Session = Depends(get_db)):
     employee = db.scalar(select(Employee).where(Employee.employee_code == payload.employee_code.strip().upper(), Employee.email == str(payload.email).lower(), Employee.active == True))
     if not employee: raise HTTPException(400, "Employee details could not be verified.")
@@ -114,7 +150,7 @@ def request_code(request: Request, payload: OtpRequest, db: Session = Depends(ge
     return {"message": "A verification code has been sent to your registered company email."}
 
 @app.post("/api/lookup/verify")
-@limiter.limit(settings.rate_limit_otp)
+@_rate_limit(settings.rate_limit_otp)
 def verify_code(request: Request, payload: OtpVerify, db: Session = Depends(get_db)):
     employee = db.scalar(select(Employee).where(Employee.employee_code == payload.employee_code.strip().upper(), Employee.email == str(payload.email).lower(), Employee.active == True))
     if not employee: raise HTTPException(400, "Employee details could not be verified.")
@@ -126,7 +162,7 @@ def verify_code(request: Request, payload: OtpVerify, db: Session = Depends(get_
     return {"recipient_name": recipient.name, "message": "Keep your assignment a secret!"}
 
 @app.get("/api/admin/overview")
-@limiter.limit(settings.rate_limit_admin)
+@_rate_limit(settings.rate_limit_admin)
 def overview(request: Request, _: str = Depends(require_admin), db: Session = Depends(get_db)):
     total = db.scalar(select(func.count(Employee.id)).where(Employee.active == True)) or 0
     registered = db.scalar(select(func.count(Registration.id))) or 0
@@ -134,13 +170,13 @@ def overview(request: Request, _: str = Depends(require_admin), db: Session = De
     return {"total_employees": total, "registered": registered, "pending": max(total-registered, 0), "allocated": allocated, "allocation_complete": allocated > 0}
 
 @app.get("/api/admin/employees")
-@limiter.limit(settings.rate_limit_admin)
+@_rate_limit(settings.rate_limit_admin)
 def list_employees(request: Request, _: str = Depends(require_admin), db: Session = Depends(get_db)):
     rows = db.scalars(select(Employee).order_by(Employee.name)).all()
     return [{"id": x.id, "employee_code": x.employee_code, "name": x.name, "email": x.email, "department": x.department, "active": x.active} for x in rows]
 
 @app.post("/api/admin/employees")
-@limiter.limit(settings.rate_limit_admin)
+@_rate_limit(settings.rate_limit_admin)
 def add_employee(request: Request, payload: EmployeeIn, _: str = Depends(require_admin), db: Session = Depends(get_db)):
     code = payload.employee_code.strip().upper(); email = str(payload.email).lower()
     if db.scalar(select(Employee).where((Employee.employee_code == code) | (Employee.email == email))): raise HTTPException(409, "Employee ID or email already exists.")
@@ -149,7 +185,7 @@ def add_employee(request: Request, payload: EmployeeIn, _: str = Depends(require
     return {"id": emp.id, "employee_code": emp.employee_code, "name": emp.name, "email": emp.email, "department": emp.department, "active": emp.active}
 
 @app.patch("/api/admin/settings/deadline")
-@limiter.limit(settings.rate_limit_admin)
+@_rate_limit(settings.rate_limit_admin)
 def update_deadline(request: Request, payload: DeadlineIn, _: str = Depends(require_admin), db: Session = Depends(get_db)):
     if is_allocated(db): raise HTTPException(409, "Deadline cannot be changed after allocation.")
     try: dt = datetime.fromisoformat(payload.registration_deadline.replace("Z", "+00:00"))
@@ -159,14 +195,14 @@ def update_deadline(request: Request, payload: DeadlineIn, _: str = Depends(requ
     return {"registration_deadline": row.value}
 
 @app.post("/api/admin/allocate")
-@limiter.limit(settings.rate_limit_admin)
+@_rate_limit(settings.rate_limit_admin)
 def allocate_now(request: Request, _: str = Depends(require_admin), db: Session = Depends(get_db)):
     if is_allocated(db): raise HTTPException(409, "Allocation has already been completed and is locked.")
     try: return allocate(db)
     except ValueError as exc: raise HTTPException(400, str(exc))
 
 @app.get("/api/admin/registrations")
-@limiter.limit(settings.rate_limit_admin)
+@_rate_limit(settings.rate_limit_admin)
 def list_registrations(request: Request, _: str = Depends(require_admin), db: Session = Depends(get_db)):
     rows = db.scalars(select(Registration).order_by(Registration.created_at.desc())).all()
     result = []
