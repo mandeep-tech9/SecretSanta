@@ -16,7 +16,7 @@
       "id": "0ed8bd2dbc874d2bb1d27163c7f0ab5e"
     }
   ],
-  "triggers": {"crons": ["* * * * *"]},
+  "triggers": {"crons": ["*/5 * * * *"]},
   "vars": {
     "APP_NAME": "Tech9labs Secret Santa 2026",
     "ADMIN_EMAIL": "hr@tech9labs.com",
