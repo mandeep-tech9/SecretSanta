@@ -28,7 +28,7 @@ def _rate_limit(rate):
 
     def decorate(endpoint):
         @wraps(endpoint)
-        def wrapped(*args, **kwargs):
+        async def wrapped(*args, **kwargs):
             request = kwargs.get("request")
             if request is None:
                 request = next((arg for arg in args if isinstance(arg, Request)), None)
@@ -50,7 +50,7 @@ def _rate_limit(rate):
                         _rate_limit_buckets.pop(bucket_key, None)
                 while len(_rate_limit_buckets) > 10000:
                     _rate_limit_buckets.pop(next(iter(_rate_limit_buckets)))
-            return endpoint(*args, **kwargs)
+            return await endpoint(*args, **kwargs)
         return wrapped
     return decorate
 
@@ -121,7 +121,7 @@ async def audit_sensitive_requests(request: Request, call_next):
 def health(): return {"status": "ok", "app": settings.app_name}
 
 @app.get("/api/event")
-def event(db: Session = Depends(get_db)):
+async def event(db: Session = Depends(get_db)):
     deadline = get_deadline(db)
     allocated = is_allocated(db)
     registered = db.scalar(select(func.count(Registration.id))) or 0
@@ -129,7 +129,7 @@ def event(db: Session = Depends(get_db)):
     return {"name": settings.event_name, "deadline": deadline.isoformat(), "registration_open": datetime.now(timezone.utc) < deadline and not allocated, "allocated": allocated, "registered": registered, "eligible": eligible}
 
 @app.post("/api/register")
-def register(payload: RegisterIn, db: Session = Depends(get_db)):
+async def register(payload: RegisterIn, db: Session = Depends(get_db)):
     if datetime.now(timezone.utc) >= get_deadline(db) or is_allocated(db): raise HTTPException(403, "Registration is closed.")
     if payload.email.split("@")[-1].lower() != settings.company_domain.lower(): raise HTTPException(400, "Use your official company email address.")
     employee = db.scalar(select(Employee).where(Employee.employee_code == payload.employee_code.strip().upper(), Employee.email == str(payload.email).lower(), Employee.active == True))
@@ -140,7 +140,7 @@ def register(payload: RegisterIn, db: Session = Depends(get_db)):
 
 @app.post("/api/lookup/request-code")
 @_rate_limit(settings.rate_limit_otp)
-def request_code(request: Request, payload: OtpRequest, db: Session = Depends(get_db)):
+async def request_code(request: Request, payload: OtpRequest, db: Session = Depends(get_db)):
     employee = db.scalar(select(Employee).where(Employee.employee_code == payload.employee_code.strip().upper(), Employee.email == str(payload.email).lower(), Employee.active == True))
     if not employee: raise HTTPException(400, "Employee details could not be verified.")
     if not is_allocated(db): raise HTTPException(409, "Assignments are not available yet.")
@@ -151,7 +151,7 @@ def request_code(request: Request, payload: OtpRequest, db: Session = Depends(ge
 
 @app.post("/api/lookup/verify")
 @_rate_limit(settings.rate_limit_otp)
-def verify_code(request: Request, payload: OtpVerify, db: Session = Depends(get_db)):
+async def verify_code(request: Request, payload: OtpVerify, db: Session = Depends(get_db)):
     employee = db.scalar(select(Employee).where(Employee.employee_code == payload.employee_code.strip().upper(), Employee.email == str(payload.email).lower(), Employee.active == True))
     if not employee: raise HTTPException(400, "Employee details could not be verified.")
     code_row = db.scalar(select(LookupCode).where(LookupCode.employee_id == employee.id, LookupCode.code == payload.code, LookupCode.used == False).order_by(LookupCode.id.desc()))
@@ -163,7 +163,7 @@ def verify_code(request: Request, payload: OtpVerify, db: Session = Depends(get_
 
 @app.get("/api/admin/overview")
 @_rate_limit(settings.rate_limit_admin)
-def overview(request: Request, _: str = Depends(require_admin), db: Session = Depends(get_db)):
+async def overview(request: Request, _: str = Depends(require_admin), db: Session = Depends(get_db)):
     total = db.scalar(select(func.count(Employee.id)).where(Employee.active == True)) or 0
     registered = db.scalar(select(func.count(Registration.id))) or 0
     allocated = db.scalar(select(func.count(Assignment.id))) or 0
@@ -171,13 +171,13 @@ def overview(request: Request, _: str = Depends(require_admin), db: Session = De
 
 @app.get("/api/admin/employees")
 @_rate_limit(settings.rate_limit_admin)
-def list_employees(request: Request, _: str = Depends(require_admin), db: Session = Depends(get_db)):
+async def list_employees(request: Request, _: str = Depends(require_admin), db: Session = Depends(get_db)):
     rows = db.scalars(select(Employee).order_by(Employee.name)).all()
     return [{"id": x.id, "employee_code": x.employee_code, "name": x.name, "email": x.email, "department": x.department, "active": x.active} for x in rows]
 
 @app.post("/api/admin/employees")
 @_rate_limit(settings.rate_limit_admin)
-def add_employee(request: Request, payload: EmployeeIn, _: str = Depends(require_admin), db: Session = Depends(get_db)):
+async def add_employee(request: Request, payload: EmployeeIn, _: str = Depends(require_admin), db: Session = Depends(get_db)):
     code = payload.employee_code.strip().upper(); email = str(payload.email).lower()
     if db.scalar(select(Employee).where((Employee.employee_code == code) | (Employee.email == email))): raise HTTPException(409, "Employee ID or email already exists.")
     emp = Employee(employee_code=code, name=payload.name.strip(), email=email, department=payload.department, active=payload.active)
@@ -186,7 +186,7 @@ def add_employee(request: Request, payload: EmployeeIn, _: str = Depends(require
 
 @app.patch("/api/admin/settings/deadline")
 @_rate_limit(settings.rate_limit_admin)
-def update_deadline(request: Request, payload: DeadlineIn, _: str = Depends(require_admin), db: Session = Depends(get_db)):
+async def update_deadline(request: Request, payload: DeadlineIn, _: str = Depends(require_admin), db: Session = Depends(get_db)):
     if is_allocated(db): raise HTTPException(409, "Deadline cannot be changed after allocation.")
     try: dt = datetime.fromisoformat(payload.registration_deadline.replace("Z", "+00:00"))
     except ValueError: raise HTTPException(400, "Provide a valid ISO date/time.")
@@ -196,14 +196,14 @@ def update_deadline(request: Request, payload: DeadlineIn, _: str = Depends(requ
 
 @app.post("/api/admin/allocate")
 @_rate_limit(settings.rate_limit_admin)
-def allocate_now(request: Request, _: str = Depends(require_admin), db: Session = Depends(get_db)):
+async def allocate_now(request: Request, _: str = Depends(require_admin), db: Session = Depends(get_db)):
     if is_allocated(db): raise HTTPException(409, "Allocation has already been completed and is locked.")
     try: return allocate(db)
     except ValueError as exc: raise HTTPException(400, str(exc))
 
 @app.get("/api/admin/registrations")
 @_rate_limit(settings.rate_limit_admin)
-def list_registrations(request: Request, _: str = Depends(require_admin), db: Session = Depends(get_db)):
+async def list_registrations(request: Request, _: str = Depends(require_admin), db: Session = Depends(get_db)):
     rows = db.scalars(select(Registration).order_by(Registration.created_at.desc())).all()
     result = []
     for r in rows:
