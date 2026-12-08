@@ -71,6 +71,6 @@ class Default(WorkerEntrypoint):
             return await asgi.fetch(app, request.js_object, self.env)
 
     async def scheduled(self, controller, env, ctx):
-        await _initialize(env)
+        await _initialize(env if env is not None else self.env)
         async with _runtime_lock:
             deadline_job()

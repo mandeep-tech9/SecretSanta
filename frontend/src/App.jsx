@@ -3,7 +3,21 @@ import { Gift, Sparkles, ShieldCheck, Users, CalendarDays, ArrowRight, CheckCirc
 
 const API = import.meta.env.VITE_API_URL ?? '';
 const moneyDate = (v) => v ? new Date(v).toLocaleString('en-IN',{day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}) : 'Not configured';
-async function request(path, options={}) { const res = await fetch(`${API}${path}`, {headers:{'Content-Type':'application/json',...(options.headers||{})},...options}); const data = await res.json().catch(()=>({detail:'Unexpected server response'})); if(!res.ok) throw new Error(data.detail || 'Request failed'); return data; }
+async function request(path, options={}) {
+ const res = await fetch(`${API}${path}`, {headers:{'Content-Type':'application/json',...(options.headers||{})},...options});
+ const contentType = res.headers.get('content-type') || '';
+ let data = null;
+ if (contentType.includes('application/json')) {
+  try { data = await res.json(); } catch {}
+ }
+ if (!res.ok) {
+  throw new Error(data?.detail || `The server returned HTTP ${res.status}.`);
+ }
+ if (data === null) {
+  throw new Error(`Unexpected API response (HTTP ${res.status}, ${contentType || 'unknown content type'}).`);
+ }
+ return data;
+}
 function App(){
  const [page,setPage]=useState('home'); const [event,setEvent]=useState(null); const [notice,setNotice]=useState(null); const [busy,setBusy]=useState(false); const [adminAuth,setAdminAuth]=useState(''); const [overview,setOverview]=useState(null); const [employees,setEmployees]=useState([]); const [registrations,setRegistrations]=useState([]); const [mobileOpen,setMobileOpen]=useState(false);
  const [reg,setReg]=useState({employee_code:'',email:'',gift_preference:'Surprise me',notes:''}); const [lookup,setLookup]=useState({employee_code:'',email:'',code:''}); const [otpSent,setOtpSent]=useState(false); const [recipient,setRecipient]=useState('');
