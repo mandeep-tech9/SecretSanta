@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+import asyncio
 from functools import wraps
 from random import SystemRandom
 from time import monotonic
@@ -13,6 +14,14 @@ from .models import Employee, Registration, Assignment, EventSetting, LookupCode
 from .schemas import RegisterIn, EmployeeIn, DeadlineIn, OtpRequest, OtpVerify
 from .security import require_admin, send_email, new_otp
 _rate_limit_buckets = {}
+_database_lock = asyncio.Lock()
+
+def _serialize_database(endpoint):
+    @wraps(endpoint)
+    async def wrapped(*args, **kwargs):
+        async with _database_lock:
+            return await endpoint(*args, **kwargs)
+    return wrapped
 
 def _remote_address(request):
     # Cloudflare supplies this header at the edge; use ASGI client IP locally.
@@ -107,20 +116,22 @@ async def audit_sensitive_requests(request: Request, call_next):
             import base64
             try: actor = base64.b64decode(authorization.split(" ", 1)[1]).decode().split(":", 1)[0][:254]
             except Exception: pass
-        db = database.SessionLocal()
-        try:
-            db.add(AuditLog(category=category, method=request.method, path=path[:200], status_code=response.status_code, actor=actor, client_ip=_remote_address(request)))
-            db.commit()
-        except Exception:
-            db.rollback()
-        finally:
-            db.close()
+        async with _database_lock:
+            db = database.SessionLocal()
+            try:
+                db.add(AuditLog(category=category, method=request.method, path=path[:200], status_code=response.status_code, actor=actor, client_ip=_remote_address(request)))
+                db.commit()
+            except Exception:
+                db.rollback()
+            finally:
+                db.close()
     return response
 
 @app.get("/api/health")
 def health(): return {"status": "ok", "app": settings.app_name}
 
 @app.get("/api/event")
+@_serialize_database
 async def event(db: Session = Depends(get_db)):
     deadline = get_deadline(db)
     allocated = is_allocated(db)
@@ -129,6 +140,7 @@ async def event(db: Session = Depends(get_db)):
     return {"name": settings.event_name, "deadline": deadline.isoformat(), "registration_open": datetime.now(timezone.utc) < deadline and not allocated, "allocated": allocated, "registered": registered, "eligible": eligible}
 
 @app.post("/api/register")
+@_serialize_database
 async def register(payload: RegisterIn, db: Session = Depends(get_db)):
     if datetime.now(timezone.utc) >= get_deadline(db) or is_allocated(db): raise HTTPException(403, "Registration is closed.")
     if payload.email.split("@")[-1].lower() != settings.company_domain.lower(): raise HTTPException(400, "Use your official company email address.")
@@ -140,6 +152,7 @@ async def register(payload: RegisterIn, db: Session = Depends(get_db)):
 
 @app.post("/api/lookup/request-code")
 @_rate_limit(settings.rate_limit_otp)
+@_serialize_database
 async def request_code(request: Request, payload: OtpRequest, db: Session = Depends(get_db)):
     employee = db.scalar(select(Employee).where(Employee.employee_code == payload.employee_code.strip().upper(), Employee.email == str(payload.email).lower(), Employee.active == True))
     if not employee: raise HTTPException(400, "Employee details could not be verified.")
@@ -151,6 +164,7 @@ async def request_code(request: Request, payload: OtpRequest, db: Session = Depe
 
 @app.post("/api/lookup/verify")
 @_rate_limit(settings.rate_limit_otp)
+@_serialize_database
 async def verify_code(request: Request, payload: OtpVerify, db: Session = Depends(get_db)):
     employee = db.scalar(select(Employee).where(Employee.employee_code == payload.employee_code.strip().upper(), Employee.email == str(payload.email).lower(), Employee.active == True))
     if not employee: raise HTTPException(400, "Employee details could not be verified.")
@@ -163,6 +177,7 @@ async def verify_code(request: Request, payload: OtpVerify, db: Session = Depend
 
 @app.get("/api/admin/overview")
 @_rate_limit(settings.rate_limit_admin)
+@_serialize_database
 async def overview(request: Request, _: str = Depends(require_admin), db: Session = Depends(get_db)):
     total = db.scalar(select(func.count(Employee.id)).where(Employee.active == True)) or 0
     registered = db.scalar(select(func.count(Registration.id))) or 0
@@ -171,12 +186,14 @@ async def overview(request: Request, _: str = Depends(require_admin), db: Sessio
 
 @app.get("/api/admin/employees")
 @_rate_limit(settings.rate_limit_admin)
+@_serialize_database
 async def list_employees(request: Request, _: str = Depends(require_admin), db: Session = Depends(get_db)):
     rows = db.scalars(select(Employee).order_by(Employee.name)).all()
     return [{"id": x.id, "employee_code": x.employee_code, "name": x.name, "email": x.email, "department": x.department, "active": x.active} for x in rows]
 
 @app.post("/api/admin/employees")
 @_rate_limit(settings.rate_limit_admin)
+@_serialize_database
 async def add_employee(request: Request, payload: EmployeeIn, _: str = Depends(require_admin), db: Session = Depends(get_db)):
     code = payload.employee_code.strip().upper(); email = str(payload.email).lower()
     if db.scalar(select(Employee).where((Employee.employee_code == code) | (Employee.email == email))): raise HTTPException(409, "Employee ID or email already exists.")
@@ -186,6 +203,7 @@ async def add_employee(request: Request, payload: EmployeeIn, _: str = Depends(r
 
 @app.patch("/api/admin/settings/deadline")
 @_rate_limit(settings.rate_limit_admin)
+@_serialize_database
 async def update_deadline(request: Request, payload: DeadlineIn, _: str = Depends(require_admin), db: Session = Depends(get_db)):
     if is_allocated(db): raise HTTPException(409, "Deadline cannot be changed after allocation.")
     try: dt = datetime.fromisoformat(payload.registration_deadline.replace("Z", "+00:00"))
@@ -196,6 +214,7 @@ async def update_deadline(request: Request, payload: DeadlineIn, _: str = Depend
 
 @app.post("/api/admin/allocate")
 @_rate_limit(settings.rate_limit_admin)
+@_serialize_database
 async def allocate_now(request: Request, _: str = Depends(require_admin), db: Session = Depends(get_db)):
     if is_allocated(db): raise HTTPException(409, "Allocation has already been completed and is locked.")
     try: return allocate(db)
@@ -203,6 +222,7 @@ async def allocate_now(request: Request, _: str = Depends(require_admin), db: Se
 
 @app.get("/api/admin/registrations")
 @_rate_limit(settings.rate_limit_admin)
+@_serialize_database
 async def list_registrations(request: Request, _: str = Depends(require_admin), db: Session = Depends(get_db)):
     rows = db.scalars(select(Registration).order_by(Registration.created_at.desc())).all()
     result = []

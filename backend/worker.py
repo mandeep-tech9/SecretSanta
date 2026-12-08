@@ -7,10 +7,10 @@ from workers import WorkerEntrypoint, asgi
 
 from app import database
 from app.config import settings
-from app.main import app, deadline_job
+from app.main import app, deadline_job, _database_lock
 from app.models import EventSetting
 
-_runtime_lock = asyncio.Lock()
+_initialize_lock = asyncio.Lock()
 _initialized = False
 
 
@@ -49,7 +49,7 @@ def _configure(env):
 
 async def _initialize(env):
     global _initialized
-    async with _runtime_lock:
+    async with _initialize_lock:
         if _initialized:
             return
         _configure(env)
@@ -67,10 +67,9 @@ async def _initialize(env):
 class Default(WorkerEntrypoint):
     async def fetch(self, request):
         await _initialize(self.env)
-        async with _runtime_lock:
-            return await asgi.fetch(app, request.js_object, self.env)
+        return await asgi.fetch(app, request.js_object, self.env)
 
     async def scheduled(self, controller, env, ctx):
         await _initialize(env if env is not None else self.env)
-        async with _runtime_lock:
+        async with _database_lock:
             deadline_job()
