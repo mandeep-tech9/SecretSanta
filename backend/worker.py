@@ -10,7 +10,6 @@ from app.config import settings
 from app.main import app, deadline_job, _database_lock
 from app.models import EventSetting
 
-_initialize_lock = asyncio.Lock()
 _initialized = False
 
 
@@ -45,19 +44,29 @@ def _configure(env):
     settings.smtp_from = _get(env, "SMTP_FROM", settings.smtp_from)
     settings.smtp_use_ssl = _get(env, "SMTP_USE_SSL", "false").lower() == "true"
     settings.smtp_starttls = _get(env, "SMTP_STARTTLS", "true").lower() == "true"
+    settings.email_provider = _get(env, "EMAIL_PROVIDER")
+    settings.ms_tenant_id = _get(env, "MS_TENANT_ID")
+    settings.ms_client_id = _get(env, "MS_CLIENT_ID")
+    settings.ms_client_secret = _get(env, "MS_CLIENT_SECRET")
+    settings.resend_api_key = _get(env, "RESEND_API_KEY")
+    settings.fixed_pairs = _get(env, "FIXED_PAIRS", settings.fixed_pairs)
+    settings.gift_budget = int(_get(env, "GIFT_BUDGET", str(settings.gift_budget)))
+    settings.secret_key = _get(env, "SECRET_KEY", settings.secret_key)
 
 
 async def _initialize(env):
     global _initialized
     if _initialized:
         return
-    async with _initialize_lock:
+    # Uses the request-safe lock (asyncio.Lock can jam across Worker requests).
+    async with _database_lock():
         if _initialized:
             return
         _configure(env)
         database.Base.metadata.create_all(bind=database.engine)
         with database.engine.begin() as connection:
             connection.execute(text("ALTER TABLE employees ADD COLUMN IF NOT EXISTS home_address VARCHAR(500) NOT NULL DEFAULT ''"))
+            connection.execute(text("ALTER TABLE lookup_codes ADD COLUMN IF NOT EXISTS purpose VARCHAR(20) NOT NULL DEFAULT 'lookup'"))
         db = database.SessionLocal()
         try:
             if not db.scalar(select(EventSetting).where(EventSetting.key == "registration_deadline")):
@@ -75,5 +84,5 @@ class Default(WorkerEntrypoint):
 
     async def scheduled(self, controller, env, ctx):
         await _initialize(env if env is not None else self.env)
-        async with _database_lock:
-            deadline_job()
+        async with _database_lock():
+            await deadline_job()

@@ -22,7 +22,8 @@ export async function onRequest({ request, env }) {
   const incomingUrl = new URL(request.url);
   const upstreamUrl = new URL(incomingUrl.pathname + incomingUrl.search, apiOrigin);
   try {
-    return await fetch(new Request(upstreamUrl, request));
+    // Pass redirects (e.g. Sign in with Microsoft) through to the browser.
+    return await fetch(new Request(upstreamUrl, request), { redirect: "manual" });
   } catch {
     return Response.json(
       { detail: "The configured API service could not be reached." },

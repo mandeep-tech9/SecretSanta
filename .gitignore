@@ -29,3 +29,4 @@ build/
 .next/
 .DS_Store
 *.log
+backend/*.egg-info/

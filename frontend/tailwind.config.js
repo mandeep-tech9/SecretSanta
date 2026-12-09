@@ -1,1 +1,1 @@
-export default { content: ['./index.html', './src/**/*.{js,jsx}'], theme: { extend: { colors: { forest: '#102a26', pine: '#176b45', gold: '#d7b879', mist: '#f5f7f5' }, boxShadow: { soft: '0 16px 50px rgba(16,42,38,.08)' } } }, plugins: [] };
+export default { content: ['./index.html', './src/**/*.{js,jsx}'], theme: { extend: { colors: { forest: '#102a26', pine: '#176b45', gold: '#d7b879', mist: '#f5f7f5', berry: '#c62832', berrydark: '#9e1b24' }, boxShadow: { soft: '0 16px 50px rgba(16,42,38,.08)' } } }, plugins: [] };

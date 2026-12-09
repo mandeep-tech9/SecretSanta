@@ -43,6 +43,8 @@ class LookupCode(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     employee_id: Mapped[int] = mapped_column(ForeignKey("employees.id"), index=True)
     code: Mapped[str] = mapped_column(String(10))
+    # "lookup" = reveal my Santa, "register" = registration email verification.
+    purpose: Mapped[str] = mapped_column(String(20), default="lookup", server_default="lookup")
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     used: Mapped[bool] = mapped_column(Boolean, default=False)
 
